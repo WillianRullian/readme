@@ -168,4 +168,87 @@ describe("FetchTopLanguages", () => {
       "Something went wrong while trying to retrieve the language data using the GraphQL API.",
     );
   });
+
+  it("should default ownerAffiliations to ['OWNER'] when omitted", async () => {
+    let capturedVariables;
+    mock.onPost("https://api.github.com/graphql").reply((config) => {
+      capturedVariables = JSON.parse(config.data).variables;
+      return [200, data_langs];
+    });
+
+    await fetchTopLanguages("anuraghazra");
+    expect(capturedVariables.ownerAffiliations).toStrictEqual(["OWNER"]);
+  });
+
+  it("should forward custom owner_affiliations to GraphQL variables", async () => {
+    let capturedVariables;
+    mock.onPost("https://api.github.com/graphql").reply((config) => {
+      capturedVariables = JSON.parse(config.data).variables;
+      return [200, data_langs];
+    });
+
+    await fetchTopLanguages("anuraghazra", [], 1, 0, [
+      "OWNER",
+      "COLLABORATOR",
+      "ORGANIZATION_MEMBER",
+    ]);
+
+    expect(capturedVariables.ownerAffiliations).toStrictEqual([
+      "OWNER",
+      "COLLABORATOR",
+      "ORGANIZATION_MEMBER",
+    ]);
+  });
+
+  it("should exclude repositories matching nameWithOwner as well as name", async () => {
+    const dataWithOwner = {
+      data: {
+        user: {
+          repositories: {
+            nodes: [
+              {
+                name: "readme",
+                nameWithOwner: "WillianRullian/readme",
+                languages: {
+                  edges: [
+                    {
+                      size: 500,
+                      node: { color: "#f1e05a", name: "JavaScript" },
+                    },
+                  ],
+                },
+              },
+              {
+                name: "nodulo",
+                nameWithOwner: "nodulo-os/nodulo",
+                languages: {
+                  edges: [
+                    { size: 300, node: { color: "#00ADD8", name: "Go" } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    mock.onPost("https://api.github.com/graphql").reply(200, dataWithOwner);
+
+    const repo = await fetchTopLanguages(
+      "WillianRullian",
+      ["WillianRullian/readme"],
+      1,
+      0,
+      ["OWNER", "ORGANIZATION_MEMBER"],
+    );
+
+    expect(repo).toStrictEqual({
+      Go: {
+        color: "#00ADD8",
+        count: 1,
+        name: "Go",
+        size: 300,
+      },
+    });
+  });
 });

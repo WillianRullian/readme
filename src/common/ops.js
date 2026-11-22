@@ -113,9 +113,57 @@ const dateDiff = (d1, d2) => {
   return Math.round(diff / (1000 * 60));
 };
 
+/**
+ * Parses and clamps border_radius safely to a finite non-negative number.
+ *
+ * @param {string | number | undefined} value Raw border_radius input.
+ * @returns {number | undefined} Clamped border radius or undefined when invalid.
+ */
+const parseBorderRadius = (value) => {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0
+      ? clampValue(value, 0, 50)
+      : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      return clampValue(Number(trimmed), 0, 50);
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Sanitizes error card render options so malformed query arrays or unknown themes
+ * never trigger runtime exceptions before error rendering.
+ *
+ * @param {Record<string, unknown>} options Raw color and theme query options.
+ * @param {Record<string, unknown>} validThemes Available theme dictionary.
+ * @returns {{ title_color?: string, text_color?: string, bg_color?: string, border_color?: string, theme?: string }} Safe render options.
+ */
+const sanitizeErrorRenderOptions = (options, validThemes) => {
+  const pickString = (val) => (typeof val === "string" ? val : undefined);
+  const rawTheme = pickString(options.theme);
+  const safeTheme =
+    rawTheme && Object.prototype.hasOwnProperty.call(validThemes, rawTheme)
+      ? rawTheme
+      : undefined;
+
+  return {
+    title_color: pickString(options.title_color),
+    text_color: pickString(options.text_color),
+    bg_color: pickString(options.bg_color),
+    border_color: pickString(options.border_color),
+    theme: safeTheme,
+  };
+};
+
 export {
   parseBoolean,
   parseArray,
+  parseBorderRadius,
+  sanitizeErrorRenderOptions,
   clampValue,
   lowercaseTrim,
   chunkArray,

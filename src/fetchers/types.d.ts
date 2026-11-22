@@ -43,6 +43,7 @@ export type Lang = {
   name: string;
   color: string;
   size: number;
+  count?: number;
 };
 
 export type TopLangData = Record<string, Lang>;
@@ -115,4 +116,20 @@ export type WakaTimeLang = {
   name: string;
   text: string;
   percent: number;
+};
+
+export type StreakRange = {
+  length: number;
+  start: string | null;
+  end: string | null;
+};
+
+export type StreakData = {
+  name?: string;
+  totalContributions: number;
+  activeDays: number;
+  currentStreak: StreakRange;
+  longestStreak: StreakRange;
+  rangeStart: string | null;
+  rangeEnd: string | null;
 };

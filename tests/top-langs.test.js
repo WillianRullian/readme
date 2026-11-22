@@ -244,4 +244,117 @@ describe("Test /api/top-langs", () => {
         `stale-while-revalidate=${DURATIONS.ONE_DAY}`,
     );
   });
+
+  it("should normalize and forward owner_affiliations query param", async () => {
+    const req = {
+      query: {
+        username: "anuraghazra",
+        owner_affiliations: "owner, organization_member",
+      },
+    };
+    const res = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+    };
+    let capturedVariables;
+    mock.onPost("https://api.github.com/graphql").reply((config) => {
+      capturedVariables = JSON.parse(config.data).variables;
+      return [200, data_langs];
+    });
+
+    await topLangs(req, res);
+
+    expect(capturedVariables.ownerAffiliations).toStrictEqual([
+      "OWNER",
+      "ORGANIZATION_MEMBER",
+    ]);
+    expect(res.send).toHaveBeenCalledWith(renderTopLanguages(langs));
+  });
+
+  it("should render error card on incorrect owner_affiliations input", async () => {
+    const req = {
+      query: {
+        username: "anuraghazra",
+        owner_affiliations: "OWNER,INVALID",
+      },
+    };
+    const res = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+    };
+
+    await topLangs(req, res);
+
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
+    expect(res.send).toHaveBeenCalledWith(
+      renderError({
+        message: "Something went wrong",
+        secondaryMessage: "Incorrect owner_affiliations input",
+      }),
+    );
+  });
+
+  it("should render error card on empty owner_affiliations input", async () => {
+    const req = {
+      query: {
+        username: "anuraghazra",
+        owner_affiliations: " , ",
+      },
+    };
+    const res = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+    };
+
+    await topLangs(req, res);
+
+    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
+    expect(res.send).toHaveBeenCalledWith(
+      renderError({
+        message: "Something went wrong",
+        secondaryMessage: "Incorrect owner_affiliations input",
+      }),
+    );
+  });
+
+  it("should handle array locale and sanitize malicious border_radius", async () => {
+    const arrayLocaleReq = {
+      query: {
+        username: "anuraghazra",
+        locale: ["en", "pt-br"],
+        theme: "nonexistent_theme",
+      },
+    };
+    const res1 = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+    };
+
+    await topLangs(arrayLocaleReq, res1);
+
+    expect(res1.send).toHaveBeenCalledWith(
+      renderError({
+        message: "Something went wrong",
+        secondaryMessage: "Locale not found",
+      }),
+    );
+
+    const xssReq = {
+      query: {
+        username: "anuraghazra",
+        border_radius: '10"/><script>alert(1)</script><rect x="0',
+      },
+    };
+    const res2 = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+    };
+    mock.onPost("https://api.github.com/graphql").reply(200, data_langs);
+
+    await topLangs(xssReq, res2);
+
+    const svg = res2.send.mock.calls[0][0];
+    expect(svg).not.toContain("<script>");
+    expect(svg).toContain('rx="4.5"');
+  });
 });

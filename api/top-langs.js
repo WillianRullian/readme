@@ -12,10 +12,22 @@ import {
   MissingParamError,
   retrieveSecondaryMessage,
 } from "../src/common/error.js";
-import { parseArray, parseBoolean } from "../src/common/ops.js";
+import {
+  parseArray,
+  parseBoolean,
+  parseBorderRadius,
+  sanitizeErrorRenderOptions,
+} from "../src/common/ops.js";
 import { renderError } from "../src/common/render.js";
 import { fetchTopLanguages } from "../src/fetchers/top-languages.js";
 import { isLocaleAvailable } from "../src/translations.js";
+import { themes } from "../themes/index.js";
+
+const VALID_OWNER_AFFILIATIONS = [
+  "OWNER",
+  "COLLABORATOR",
+  "ORGANIZATION_MEMBER",
+];
 
 // @ts-ignore
 export default async (req, res) => {
@@ -42,37 +54,39 @@ export default async (req, res) => {
     disable_animations,
     hide_progress,
     stats_format,
+    owner_affiliations,
   } = req.query;
   res.setHeader("Content-Type", "image/svg+xml");
-
-  const access = guardAccess({
-    res,
-    id: username,
-    type: "username",
-    colors: {
+  const safeErrorOptions = sanitizeErrorRenderOptions(
+    {
       title_color,
       text_color,
       bg_color,
       border_color,
       theme,
     },
+    themes,
+  );
+
+  const access = guardAccess({
+    res,
+    id: username,
+    type: "username",
+    colors: safeErrorOptions,
   });
   if (!access.isPassed) {
     return access.result;
   }
 
-  if (locale && !isLocaleAvailable(locale)) {
+  if (
+    locale !== undefined &&
+    (typeof locale !== "string" || !isLocaleAvailable(locale))
+  ) {
     return res.send(
       renderError({
         message: "Something went wrong",
         secondaryMessage: "Locale not found",
-        renderOptions: {
-          title_color,
-          text_color,
-          bg_color,
-          border_color,
-          theme,
-        },
+        renderOptions: safeErrorOptions,
       }),
     );
   }
@@ -86,13 +100,7 @@ export default async (req, res) => {
       renderError({
         message: "Something went wrong",
         secondaryMessage: "Incorrect layout input",
-        renderOptions: {
-          title_color,
-          text_color,
-          bg_color,
-          border_color,
-          theme,
-        },
+        renderOptions: safeErrorOptions,
       }),
     );
   }
@@ -106,15 +114,38 @@ export default async (req, res) => {
       renderError({
         message: "Something went wrong",
         secondaryMessage: "Incorrect stats_format input",
-        renderOptions: {
-          title_color,
-          text_color,
-          bg_color,
-          border_color,
-          theme,
-        },
+        renderOptions: safeErrorOptions,
       }),
     );
+  }
+
+  let parsedOwnerAffiliations;
+  if (owner_affiliations !== undefined) {
+    if (typeof owner_affiliations === "string") {
+      parsedOwnerAffiliations = [
+        ...new Set(
+          parseArray(owner_affiliations)
+            .map((affiliation) => affiliation.trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      ];
+    }
+
+    if (
+      !parsedOwnerAffiliations ||
+      parsedOwnerAffiliations.length === 0 ||
+      parsedOwnerAffiliations.some(
+        (affiliation) => !VALID_OWNER_AFFILIATIONS.includes(affiliation),
+      )
+    ) {
+      return res.send(
+        renderError({
+          message: "Something went wrong",
+          secondaryMessage: "Incorrect owner_affiliations input",
+          renderOptions: safeErrorOptions,
+        }),
+      );
+    }
   }
 
   try {
@@ -123,6 +154,7 @@ export default async (req, res) => {
       parseArray(exclude_repo),
       size_weight,
       count_weight,
+      parsedOwnerAffiliations,
     );
     const cacheSeconds = resolveCacheSeconds({
       requested: parseInt(cache_seconds, 10),
@@ -146,9 +178,9 @@ export default async (req, res) => {
         theme,
         layout,
         langs_count,
-        border_radius,
+        border_radius: parseBorderRadius(border_radius),
         border_color,
-        locale: locale ? locale.toLowerCase() : null,
+        locale: typeof locale === "string" ? locale.toLowerCase() : null,
         disable_animations: parseBoolean(disable_animations),
         hide_progress: parseBoolean(hide_progress),
         stats_format,
@@ -162,11 +194,7 @@ export default async (req, res) => {
           message: err.message,
           secondaryMessage: retrieveSecondaryMessage(err),
           renderOptions: {
-            title_color,
-            text_color,
-            bg_color,
-            border_color,
-            theme,
+            ...safeErrorOptions,
             show_repo_link: !(err instanceof MissingParamError),
           },
         }),
@@ -175,13 +203,7 @@ export default async (req, res) => {
     return res.send(
       renderError({
         message: "An unknown error occurred",
-        renderOptions: {
-          title_color,
-          text_color,
-          bg_color,
-          border_color,
-          theme,
-        },
+        renderOptions: safeErrorOptions,
       }),
     );
   }

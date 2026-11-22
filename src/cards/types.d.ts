@@ -9,7 +9,7 @@ export type CommonOptions = {
   theme: ThemeNames;
   border_radius: number;
   border_color: string;
-  locale: string;
+  locale: string | null;
   hide_border: boolean;
 };
 
@@ -64,4 +64,12 @@ export type WakaTimeOptions = CommonOptions & {
 
 export type GistCardOptions = CommonOptions & {
   show_owner: boolean;
+};
+
+export type StreakCardOptions = CommonOptions & {
+  hide_title: boolean;
+  card_width: number;
+  custom_title: string;
+  disable_animations: boolean;
+  ring_color: string;
 };
