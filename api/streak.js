@@ -1,130 +1,75 @@
 // @ts-check
 
 import { renderStreakCard } from "../src/cards/streak.js";
-import { guardAccess } from "../src/common/access.js";
+import { AppError, fetchContributionCalendar } from "../src/github.js";
 import {
-  CACHE_TTL,
-  resolveCacheSeconds,
-  setCacheHeaders,
-  setErrorCacheHeaders,
-} from "../src/common/cache.js";
-import {
-  MissingParamError,
-  retrieveSecondaryMessage,
-} from "../src/common/error.js";
-import {
-  parseBoolean,
-  parseBorderRadius,
-  sanitizeErrorRenderOptions,
-} from "../src/common/ops.js";
-import { renderError } from "../src/common/render.js";
-import { fetchStreak } from "../src/fetchers/streak.js";
-import { isLocaleAvailable } from "../src/translations.js";
-import { themes } from "../themes/index.js";
+  isUsernameAllowed,
+  isValidUsername,
+  parseCommonParams,
+  parseNumber,
+  sendErrorSvg,
+  sendSvg,
+} from "../src/http.js";
+import { calculateStreakMetrics, getTodayISO } from "../src/streak.js";
 
-// @ts-ignore
-export default async (req, res) => {
-  const {
-    username,
-    hide_title,
-    hide_border,
-    card_width,
-    title_color,
-    ring_color,
-    icon_color,
-    text_color,
-    bg_color,
-    theme,
-    cache_seconds,
-    custom_title,
-    locale,
-    border_radius,
-    border_color,
-    disable_animations,
-  } = req.query;
-  res.setHeader("Content-Type", "image/svg+xml");
-  const safeErrorOptions = sanitizeErrorRenderOptions(
-    {
-      title_color,
-      text_color,
-      bg_color,
-      border_color,
-      theme,
-    },
-    themes,
-  );
+/**
+ * Creates the `/api/streak` serverless handler with injectable dependencies.
+ *
+ * @param {{ fetchImpl?: typeof fetch, env?: Record<string, string | undefined>, nowMs?: number }=} deps Runtime dependencies.
+ * @returns {(req: { query?: Record<string, unknown> }, res: any) => Promise<any>} Handler function.
+ */
+export function createStreakHandler(deps = {}) {
+  return async (req, res) => {
+    const query = req?.query || {};
+    const common = parseCommonParams(query);
 
-  const access = guardAccess({
-    res,
-    id: username,
-    type: "username",
-    colors: safeErrorOptions,
-  });
-  if (!access.isPassed) {
-    return access.result;
-  }
-
-  if (
-    locale !== undefined &&
-    (typeof locale !== "string" || !isLocaleAvailable(locale))
-  ) {
-    return res.send(
-      renderError({
-        message: "Something went wrong",
-        secondaryMessage: "Locale not found",
-        renderOptions: safeErrorOptions,
-      }),
-    );
-  }
-
-  try {
-    const streakStats = await fetchStreak(username);
-    const cacheSeconds = resolveCacheSeconds({
-      requested: parseInt(cache_seconds, 10),
-      def: CACHE_TTL.STREAK_CARD.DEFAULT,
-      min: CACHE_TTL.STREAK_CARD.MIN,
-      max: CACHE_TTL.STREAK_CARD.MAX,
-    });
-
-    setCacheHeaders(res, cacheSeconds);
-
-    return res.send(
-      renderStreakCard(streakStats, {
-        hide_title: parseBoolean(hide_title),
-        hide_border: parseBoolean(hide_border),
-        card_width: parseInt(card_width, 10),
-        title_color,
-        ring_color,
-        icon_color,
-        text_color,
-        bg_color,
-        theme,
-        custom_title,
-        border_radius: parseBorderRadius(border_radius),
-        border_color,
-        locale: typeof locale === "string" ? locale.toLowerCase() : null,
-        disable_animations: parseBoolean(disable_animations),
-      }),
-    );
-  } catch (err) {
-    setErrorCacheHeaders(res);
-    if (err instanceof Error) {
-      return res.send(
-        renderError({
-          message: err.message,
-          secondaryMessage: retrieveSecondaryMessage(err),
-          renderOptions: {
-            ...safeErrorOptions,
-            show_repo_link: !(err instanceof MissingParamError),
+    try {
+      const username =
+        typeof query.username === "string" ? query.username.trim() : "";
+      if (!isValidUsername(username)) {
+        throw new AppError(
+          "BAD_REQUEST",
+          "Parâmetro username válido é obrigatório.",
+          "Informe ?username=usuario na URL.",
+          {
+            messageEn: "A valid username parameter is required.",
+            hintEn: "Pass ?username=user in the URL.",
           },
-        }),
+        );
+      }
+
+      if (!isUsernameAllowed(username, deps.env || process.env)) {
+        throw new AppError(
+          "BAD_REQUEST",
+          "Usuário não autorizado nesta instância.",
+          undefined,
+          { messageEn: "User not authorized on this instance." },
+        );
+      }
+
+      const tzOffset = Math.round(parseNumber(query.tz_offset, 0, -720, 840));
+      const todayISO = getTodayISO(deps.nowMs ?? Date.now(), tzOffset);
+      const calendar = await fetchContributionCalendar(username, deps);
+      const metrics = calculateStreakMetrics(
+        calendar.days,
+        todayISO,
+        calendar.totalContributions,
       );
+
+      const svg = renderStreakCard(metrics, {
+        theme: common.themeName,
+        locale: common.locale,
+        width: common.width,
+        customTitle: common.customTitle,
+        hideBorder: common.hideBorder,
+        todayISO,
+      });
+
+      return sendSvg(res, svg, { cacheSeconds: 14400 });
+    } catch (err) {
+      return sendErrorSvg(res, err, common);
     }
-    return res.send(
-      renderError({
-        message: "An unknown error occurred",
-        renderOptions: safeErrorOptions,
-      }),
-    );
-  }
-};
+  };
+}
+
+export default createStreakHandler();

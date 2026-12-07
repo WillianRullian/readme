@@ -1,326 +1,163 @@
 // @ts-check
 
-import { Card } from "../common/Card.js";
-import { getCardColors } from "../common/color.js";
-import { kFormatter } from "../common/fmt.js";
-import { clampValue, parseBorderRadius } from "../common/ops.js";
-
-const DEFAULT_CARD_WIDTH = 495;
-const MIN_CARD_WIDTH = 420;
-const CARD_HEIGHT = 180;
-const EN_MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
-const STREAK_LOCALES = {
-  en: {
-    title: "Contribution Streak",
-    totalLabel: "Total Contributions",
-    currentLabel: "Current Streak",
-    longestLabel: "Longest Streak",
-    daySingular: "day",
-    dayPlural: "days",
-    noActivity: "No activity",
-  },
-  "pt-br": {
-    title: "Consistência de Contribuições",
-    totalLabel: "Contribuições",
-    currentLabel: "Sequência Atual",
-    longestLabel: "Maior Sequência",
-    daySingular: "dia",
-    dayPlural: "dias",
-    noActivity: "Sem atividade",
-  },
-};
+import {
+  COPY,
+  formatDateRange,
+  formatNumber,
+  getLocale,
+} from "../i18n.js";
+import { FONT_MONO, FONT_SANS, escapeXml, renderCardFrame } from "../svg.js";
+import { getTheme } from "../theme.js";
 
 /**
- * Formats an ISO date string (YYYY-MM-DD) concisely for the card footer.
+ * Renders the GitHub Consistency / Streak SVG card (/api/streak).
  *
- * @param {string | null} isoDate Date string in YYYY-MM-DD format.
- * @param {string} resolvedLocale Target locale ("pt-br" or "en").
- * @returns {string} Formatted date string.
+ * @param {{
+ *   totalContributions: number,
+ *   activeDays: number,
+ *   currentStreak: { length: number, start: string | null, end: string | null },
+ *   longestStreak: { length: number, start: string | null, end: string | null },
+ *   rangeStart: string | null,
+ *   rangeEnd: string | null
+ * }} streak Computed streak metrics.
+ * @param {{
+ *   theme?: string,
+ *   locale?: string,
+ *   width?: number,
+ *   customTitle?: string,
+ *   hideBorder?: boolean,
+ *   todayISO?: string
+ * }=} options Rendering options.
+ * @returns {string} SVG string.
  */
-const formatShortDate = (isoDate, resolvedLocale) => {
-  if (!isoDate) {
-    return "";
+export function renderStreakCard(streak, options = {}) {
+  const theme = getTheme(options.theme);
+  const locale = getLocale(options.locale);
+  const copy = COPY[locale].streak;
+
+  const width = options.width || 880;
+  const height = 200;
+  const padX = 28;
+  const innerW = width - padX * 2;
+  const gap = 14;
+  const sideW = Math.round((innerW - gap * 2) * 0.329);
+  const centerW = innerW - gap * 2 - sideW * 2;
+
+  const col1X = padX;
+  const col2X = col1X + sideW + gap;
+  const col3X = col2X + centerW + gap;
+
+  const cx1 = col1X + sideW / 2;
+  const cx2 = col2X + centerW / 2;
+  const cx3 = col3X + sideW / 2;
+
+  const totalFormatted = formatNumber(streak.totalContributions, locale);
+  const currentLen = Number(streak.currentStreak?.length) || 0;
+  const longestLen = Number(streak.longestStreak?.length) || 0;
+  const longestUnit = longestLen === 1 ? copy.daySingular : copy.dayPlural;
+  const currentUnit = currentLen === 1 ? copy.daySingular : copy.dayPlural;
+
+  const totalRange =
+    streak.rangeStart && streak.rangeEnd
+      ? formatDateRange(
+          streak.rangeStart,
+          streak.rangeEnd,
+          locale,
+          options.todayISO,
+        )
+      : copy.noContributions;
+
+  const currentRange =
+    currentLen > 0 && streak.currentStreak.start && streak.currentStreak.end
+      ? formatDateRange(
+          streak.currentStreak.start,
+          streak.currentStreak.end,
+          locale,
+          options.todayISO,
+        )
+      : copy.noActiveStreak;
+
+  const longestRange =
+    longestLen > 0 && streak.longestStreak.start && streak.longestStreak.end
+      ? formatDateRange(
+          streak.longestStreak.start,
+          streak.longestStreak.end,
+          locale,
+          options.todayISO,
+        )
+      : copy.noContributions;
+
+  // Ring geometry
+  const ringR = 30;
+  const ringCy = 112;
+  const circumference = 2 * Math.PI * ringR;
+  let ratio = 0;
+  if (currentLen > 0) {
+    ratio =
+      longestLen > 0
+        ? Math.max(0.15, Math.min(1, currentLen / longestLen))
+        : 1;
   }
-  const [year, month, day] = isoDate.split("-");
-  if (resolvedLocale === "pt-br") {
-    return `${day}/${month}/${year.slice(2)}`;
+  const dashOffset = (circumference * (1 - ratio)).toFixed(2);
+
+  let ringNumSize = 26;
+  if (currentLen >= 1000) {
+    ringNumSize = 19;
+  } else if (currentLen >= 100) {
+    ringNumSize = 22;
   }
-  const monthLabel = EN_MONTHS[parseInt(month, 10) - 1] || month;
-  return `${monthLabel} ${parseInt(day, 10)}, ${year.slice(2)}`;
-};
 
-/**
- * Formats a start/end date interval for a streak or contribution window.
- *
- * @param {string | null} start Start ISO date.
- * @param {string | null} end End ISO date.
- * @param {string} resolvedLocale Target locale.
- * @param {string} emptyLabel Fallback label when range is empty.
- * @returns {string} Formatted date range string.
- */
-const formatDateRange = (start, end, resolvedLocale, emptyLabel) => {
-  if (!start || !end) {
-    return emptyLabel;
-  }
-  const formattedStart = formatShortDate(start, resolvedLocale);
-  const formattedEnd = formatShortDate(end, resolvedLocale);
-  return start === end ? formattedStart : `${formattedStart} – ${formattedEnd}`;
-};
+  const isCompact = width < 600;
+  const kpiSideSize = isCompact ? 26 : 34;
+  const dateRangeSize = isCompact ? 10.5 : 12;
 
-/**
- * Formats a streak length with localized singular/plural day unit.
- *
- * @param {number} days Number of days.
- * @param {typeof STREAK_LOCALES.en} copy Localized labels.
- * @returns {string} Formatted duration label.
- */
-const formatDaysUnit = (days, copy) => {
-  const unit = days === 1 ? copy.daySingular : copy.dayPlural;
-  return `${days} ${unit}`;
-};
+  const kicker = options.customTitle || copy.kicker;
+  const desc = `${copy.totalLabel}: ${totalFormatted}, ${copy.currentLabel}: ${currentLen} ${currentUnit}, ${copy.longestLabel}: ${longestLen} ${longestUnit}`;
 
-/**
- * Generates CSS styles for the streak card.
- *
- * @param {object} colors Card color palette.
- * @param {string} colors.titleColor Title/primary value color.
- * @param {string} colors.textColor Body/label text color.
- * @param {string} colors.iconColor Accent value color.
- * @param {string} colors.ringColor Streak ring stroke color.
- * @returns {string} CSS rules for the SVG card.
- */
-const getStyles = ({ titleColor, textColor, iconColor, ringColor }) => {
-  return `
-    .streak-value {
-      font: 700 26px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${titleColor};
-    }
-    .streak-longest {
-      font: 700 22px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${titleColor};
-    }
-    .streak-ring-num {
-      font: 800 20px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${titleColor};
-    }
-    .streak-unit {
-      font: 700 13px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${iconColor};
-    }
-    .streak-label {
-      font: 600 12px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${textColor};
-    }
-    .streak-range {
-      font: 400 11px 'Segoe UI', Ubuntu, Sans-Serif;
-      fill: ${textColor};
-      opacity: 0.75;
-    }
-    .streak-ring-rim {
-      stroke: ${ringColor};
-      stroke-opacity: 0.2;
-      stroke-width: 4.5;
-      fill: none;
-    }
-    .streak-ring {
-      stroke: ${ringColor};
-      stroke-width: 4.5;
-      stroke-linecap: round;
-      fill: none;
-      opacity: 0.9;
-    }
-    .stagger {
-      opacity: 0;
-      animation: fadeInAnimation 0.4s ease-in-out forwards;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      * {
-        animation: none !important;
-      }
-      .stagger {
-        opacity: 1 !important;
-      }
-    }
-  `;
-};
-
-/**
- * Renders the GitHub contribution streak SVG card.
- *
- * @param {import("../fetchers/types").StreakData} streakStats Computed streak metrics.
- * @param {Partial<import("./types").StreakCardOptions>=} options Rendering options.
- * @returns {string} Rendered SVG string.
- */
-const renderStreakCard = (streakStats, options = {}) => {
-  const {
-    totalContributions = 0,
-    currentStreak = { length: 0, start: null, end: null },
-    longestStreak = { length: 0, start: null, end: null },
-    rangeStart = null,
-    rangeEnd = null,
-  } = streakStats;
-
-  const {
-    hide_title = false,
-    hide_border = false,
-    card_width,
-    title_color,
-    ring_color,
-    icon_color,
-    text_color,
-    bg_color,
-    theme = "default",
-    custom_title,
-    border_radius,
-    border_color,
-    locale,
-    disable_animations = false,
-  } = options;
-
-  const resolvedLocale =
-    locale && locale.toLowerCase() === "pt-br" ? "pt-br" : "en";
-  const copy = STREAK_LOCALES[resolvedLocale];
-
-  const { titleColor, iconColor, textColor, bgColor, borderColor, ringColor } =
-    getCardColors({
-      title_color,
-      text_color,
-      icon_color,
-      bg_color,
-      border_color,
-      ring_color,
-      theme,
-    });
-
-  const parsedWidth = parseInt(String(card_width), 10);
-  const width = isNaN(parsedWidth)
-    ? DEFAULT_CARD_WIDTH
-    : clampValue(parsedWidth, MIN_CARD_WIDTH, 1200);
-
-  const card = new Card({
-    customTitle: custom_title,
-    defaultTitle: copy.title,
+  return renderCardFrame({
     width,
-    height: CARD_HEIGHT,
-    border_radius: parseBorderRadius(border_radius),
-    colors: {
-      titleColor,
-      textColor,
-      iconColor,
-      bgColor,
-      borderColor,
-    },
-  });
+    height,
+    theme,
+    title: kicker,
+    desc,
+    kicker,
+    metaTag: copy.last12Months,
+    hideBorder: options.hideBorder,
+    extraStyles: `
+      .kpi-label { font: 600 11px ${FONT_MONO}; fill: ${theme.fgMuted}; letter-spacing: 0.3px; }
+      .kpi-label-accent { font: 700 11px ${FONT_MONO}; fill: ${theme.accentPrimary}; letter-spacing: 0.3px; }
+      .kpi-side { font: 700 ${kpiSideSize}px ${FONT_MONO}; fill: ${theme.fgPrimary}; font-variant-numeric: tabular-nums; }
+      .kpi-unit { font: 500 13px ${FONT_SANS}; fill: ${theme.fgMuted}; }
+      .kpi-ring { font: 700 ${ringNumSize}px ${FONT_MONO}; fill: ${currentLen > 0 ? theme.accentPrimary : theme.fgMuted}; font-variant-numeric: tabular-nums; }
+      .date-range { font: 500 ${dateRangeSize}px ${FONT_SANS}; fill: ${theme.fgMuted}; }
+    `,
+    body: `
+      <!-- Left module: Contributions -->
+      <rect x="${col1X}" y="44" width="${sideW}" height="140" rx="8" fill="${theme.bgElevated}" stroke="${theme.borderNode}" stroke-width="1.2"/>
+      <text x="${cx1}" y="66" text-anchor="middle" class="kpi-label">${escapeXml(copy.totalLabel)}</text>
+      <text x="${cx1}" y="120" text-anchor="middle" class="kpi-side" data-testid="total-contributions">${escapeXml(totalFormatted)}</text>
+      <rect x="${cx1 - 16}" y="134" width="32" height="2" rx="1" fill="${theme.accentSecondary}"/>
+      <text x="${cx1}" y="166" text-anchor="middle" class="date-range">${escapeXml(totalRange)}</text>
 
-  card.setHideBorder(hide_border);
-  card.setHideTitle(hide_title);
-  card.setCSS(getStyles({ titleColor, textColor, iconColor, ringColor }));
-
-  if (disable_animations) {
-    card.disableAnimations();
-  }
-
-  const totalFormatted = String(kFormatter(totalContributions));
-  const currentFormatted = formatDaysUnit(currentStreak.length, copy);
-  const longestFormatted = formatDaysUnit(longestStreak.length, copy);
-
-  const totalRange = formatDateRange(
-    rangeStart,
-    rangeEnd,
-    resolvedLocale,
-    copy.noActivity,
-  );
-  const currentRange = formatDateRange(
-    currentStreak.start,
-    currentStreak.end,
-    resolvedLocale,
-    copy.noActivity,
-  );
-  const longestRange = formatDateRange(
-    longestStreak.start,
-    longestStreak.end,
-    resolvedLocale,
-    copy.noActivity,
-  );
-
-  card.setAccessibilityLabel({
-    title: card.title,
-    desc: `${copy.totalLabel}: ${totalContributions}, ${copy.currentLabel}: ${currentFormatted}, ${copy.longestLabel}: ${longestFormatted}`,
-  });
-
-  const colWidth = width / 3;
-  const col1X = colWidth * 0.5;
-  const col2X = colWidth * 1.5;
-  const col3X = colWidth * 2.5;
-  const ringCircumference = 2 * Math.PI * 24;
-  let activeRatio = 0;
-  if (longestStreak.length > 0) {
-    activeRatio = Math.min(1, currentStreak.length / longestStreak.length);
-  } else if (currentStreak.length > 0) {
-    activeRatio = 1;
-  }
-  const ringDashOffset = ringCircumference * (1 - activeRatio);
-
-  return card.render(`
-    <line
-      x1="${colWidth}"
-      y1="12"
-      x2="${colWidth}"
-      y2="104"
-      stroke="${borderColor}"
-      stroke-opacity="0.65"
-      stroke-width="1"
-    />
-    <line
-      x1="${colWidth * 2}"
-      y1="12"
-      x2="${colWidth * 2}"
-      y2="104"
-      stroke="${borderColor}"
-      stroke-opacity="0.65"
-      stroke-width="1"
-    />
-
-    <g class="stagger" style="animation-delay: 150ms" transform="translate(${col1X}, 0)">
-      <text x="0" y="34" text-anchor="middle" class="streak-value" data-testid="total-contributions">${totalFormatted}</text>
-      <text x="0" y="68" text-anchor="middle" class="streak-label">${copy.totalLabel}</text>
-      <text x="0" y="88" text-anchor="middle" class="streak-range" data-testid="total-range">${totalRange}</text>
-    </g>
-
-    <g class="stagger" style="animation-delay: 300ms" transform="translate(${col2X}, 0)">
-      <circle class="streak-ring-rim" cx="0" cy="28" r="24" />
+      <!-- Center module: Current Streak (focal) -->
+      <rect x="${col2X}" y="44" width="${centerW}" height="140" rx="8" fill="${theme.bgElevated}" stroke="${theme.accentPrimary}" stroke-width="1.5"/>
+      <text x="${cx2}" y="66" text-anchor="middle" class="kpi-label-accent">${escapeXml(copy.currentLabel)}</text>
+      <circle cx="${cx2}" cy="${ringCy}" r="${ringR}" fill="none" stroke="${theme.bgTrack}" stroke-width="4"/>
       ${
-        currentStreak.length > 0
-          ? `<circle class="streak-ring" cx="0" cy="28" r="24" stroke-dasharray="${ringCircumference.toFixed(2)}" stroke-dashoffset="${ringDashOffset.toFixed(2)}" transform="rotate(-90 0 28)" />`
+        currentLen > 0
+          ? `<circle cx="${cx2}" cy="${ringCy}" r="${ringR}" fill="none" stroke="${theme.accentPrimary}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 ${cx2} ${ringCy})"/>
+      <circle cx="${cx2}" cy="${ringCy - ringR}" r="3.5" fill="${theme.accentPrimary}"/>`
           : ""
       }
-      <text x="0" y="29" text-anchor="middle" dominant-baseline="central" class="streak-ring-num">${currentStreak.length}</text>
-      <text x="0" y="68" text-anchor="middle" class="streak-unit" data-testid="current-streak">${currentFormatted}</text>
-      <text x="0" y="86" text-anchor="middle" class="streak-label">${copy.currentLabel}</text>
-      <text x="0" y="103" text-anchor="middle" class="streak-range" data-testid="current-streak-range">${currentRange}</text>
-    </g>
+      <text x="${cx2}" y="${ringCy + 1}" text-anchor="middle" dominant-baseline="central" class="kpi-ring" data-testid="current-streak">${currentLen}</text>
+      <text x="${cx2}" y="166" text-anchor="middle" class="date-range">${escapeXml(currentRange)}</text>
 
-    <g class="stagger" style="animation-delay: 450ms" transform="translate(${col3X}, 0)">
-      <text x="0" y="34" text-anchor="middle" class="streak-longest" data-testid="longest-streak">${longestFormatted}</text>
-      <text x="0" y="68" text-anchor="middle" class="streak-label">${copy.longestLabel}</text>
-      <text x="0" y="88" text-anchor="middle" class="streak-range" data-testid="longest-streak-range">${longestRange}</text>
-    </g>
-  `);
-};
-
-export { renderStreakCard };
-export default renderStreakCard;
+      <!-- Right module: Longest Streak -->
+      <rect x="${col3X}" y="44" width="${sideW}" height="140" rx="8" fill="${theme.bgElevated}" stroke="${theme.borderNode}" stroke-width="1.2"/>
+      <text x="${cx3}" y="66" text-anchor="middle" class="kpi-label">${escapeXml(copy.longestLabel)}</text>
+      <text x="${cx3}" y="120" text-anchor="middle" class="kpi-side" data-testid="longest-streak">${longestLen}<tspan class="kpi-unit"> ${escapeXml(longestUnit)}</tspan></text>
+      <rect x="${cx3 - 16}" y="134" width="32" height="2" rx="1" fill="${theme.accentPrimary}" opacity="0.7"/>
+      <text x="${cx3}" y="166" text-anchor="middle" class="date-range">${escapeXml(longestRange)}</text>
+    `,
+  });
+}

@@ -1,216 +1,96 @@
-// @ts-check
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { calculateStreakMetrics, getTodayISO } from "../src/streak.js";
 
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  jest,
-} from "@jest/globals";
-import axios from "axios";
-import MockAdapter from "axios-mock-adapter";
-import streak from "../api/streak.js";
-import { renderStreakCard } from "../src/cards/streak.js";
-import { CACHE_TTL, DURATIONS } from "../src/common/cache.js";
-import { renderError } from "../src/common/render.js";
-
-const mock = new MockAdapter(axios);
-
-beforeEach(() => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date("2026-11-22T12:00:00Z"));
-});
-
-afterEach(() => {
-  jest.useRealTimers();
-  mock.reset();
-});
-
-const calendarPayload = {
-  data: {
-    user: {
-      name: "Willian",
-      login: "WillianRullian",
-      contributionsCollection: {
-        contributionCalendar: {
-          totalContributions: 42,
-          weeks: [
-            {
-              contributionDays: [
-                { date: "2026-11-20", contributionCount: 2 },
-                { date: "2026-11-21", contributionCount: 3 },
-                { date: "2026-11-22", contributionCount: 1 },
-              ],
-            },
-          ],
-        },
-      },
-    },
-  },
+const makeDays = (startDateISO, counts) => {
+  const start = Date.parse(`${startDateISO}T00:00:00Z`);
+  return counts.map((contributionCount, idx) => ({
+    date: new Date(start + idx * 86400000).toISOString().slice(0, 10),
+    contributionCount,
+  }));
 };
 
-describe("Test /api/streak", () => {
-  it("should return SVG and proper cache headers on valid request", async () => {
-    const req = {
-      query: {
-        username: "WillianRullian",
-        locale: "pt-br",
-      },
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
-    mock.onPost("https://api.github.com/graphql").reply(200, calendarPayload);
-
-    await streak(req, res);
-
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(res.setHeader).toHaveBeenCalledWith(
-      "Cache-Control",
-      `max-age=${CACHE_TTL.STREAK_CARD.DEFAULT}, ` +
-        `s-maxage=${CACHE_TTL.STREAK_CARD.DEFAULT}, ` +
-        `stale-while-revalidate=${DURATIONS.ONE_DAY}`,
-    );
-    const svg = res.send.mock.calls[0][0];
-    expect(svg).toContain("<svg");
-    expect(svg).toContain("Consist&#234;ncia de Contribui&#231;&#245;es");
-    expect(svg).toContain("Contribuições");
-    expect(svg).toBe(
-      renderStreakCard(
-        {
-          name: "Willian",
-          totalContributions: 42,
-          activeDays: 3,
-          currentStreak: {
-            length: 3,
-            start: "2026-11-20",
-            end: "2026-11-22",
-          },
-          longestStreak: {
-            length: 3,
-            start: "2026-11-20",
-            end: "2026-11-22",
-          },
-          rangeStart: "2026-11-20",
-          rangeEnd: "2026-11-22",
-        },
-        { locale: "pt-br" },
-      ),
-    );
+describe("streak calculation", () => {
+  it("resolves todayISO respecting negative tz_offset (BRT -180)", () => {
+    // 2026-12-07T01:30:00Z is 2026-12-06T22:30:00 in UTC-3
+    const utcMs = Date.parse("2026-12-07T01:30:00Z");
+    assert.equal(getTodayISO(utcMs, 0), "2026-12-07");
+    assert.equal(getTodayISO(utcMs, -180), "2026-12-06");
   });
 
-  it("should render error card on invalid locale", async () => {
-    const req = {
-      query: {
-        username: "WillianRullian",
-        locale: "invalid_locale",
-      },
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
+  it("calculates active streak ending today", () => {
+    const days = makeDays("2026-12-01", [1, 0, 2, 3, 1, 4, 2]);
+    const res = calculateStreakMetrics(days, "2026-12-07");
 
-    await streak(req, res);
-
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(res.send).toHaveBeenCalledWith(
-      renderError({
-        message: "Something went wrong",
-        secondaryMessage: "Locale not found",
-      }),
-    );
-  });
-
-  it("should render error card when username is missing", async () => {
-    const req = {
-      query: {},
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
-
-    await streak(req, res);
-
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(res.send.mock.calls[0][0]).toContain("Missing params");
-  });
-
-  it("should render error card when user is not found", async () => {
-    const req = {
-      query: {
-        username: "nonexistent-user-xyz",
-      },
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
-    mock.onPost("https://api.github.com/graphql").reply(200, {
-      errors: [
-        {
-          type: "NOT_FOUND",
-          message: "Could not fetch user",
-        },
-      ],
+    assert.equal(res.totalContributions, 13);
+    assert.equal(res.activeDays, 6);
+    assert.deepEqual(res.currentStreak, {
+      length: 5,
+      start: "2026-12-03",
+      end: "2026-12-07",
     });
-
-    await streak(req, res);
-
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(res.send).toHaveBeenCalledWith(
-      renderError({
-        message: "Could not fetch user",
-        secondaryMessage:
-          "Make sure the provided username is not an organization",
-      }),
-    );
+    assert.deepEqual(res.longestStreak, {
+      length: 5,
+      start: "2026-12-03",
+      end: "2026-12-07",
+    });
   });
 
-  it("should safely handle array locale and unknown theme without throwing", async () => {
-    const req = {
-      query: {
-        username: "WillianRullian",
-        locale: ["en", "pt-br"],
-        theme: "nonexistent_theme",
-      },
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
+  it("preserves current streak during today grace period when yesterday was active", () => {
+    const days = makeDays("2026-12-01", [0, 3, 2, 1, 4, 5, 0]);
+    const res = calculateStreakMetrics(days, "2026-12-07");
 
-    await streak(req, res);
-
-    expect(res.setHeader).toHaveBeenCalledWith("Content-Type", "image/svg+xml");
-    expect(res.send).toHaveBeenCalledWith(
-      renderError({
-        message: "Something went wrong",
-        secondaryMessage: "Locale not found",
-      }),
-    );
+    assert.deepEqual(res.currentStreak, {
+      length: 5,
+      start: "2026-12-02",
+      end: "2026-12-06",
+    });
   });
 
-  it("should reject malicious border_radius payload to prevent SVG XSS", async () => {
-    const req = {
-      query: {
-        username: "WillianRullian",
-        border_radius: '10"/><script>alert(1)</script><rect x="0',
-      },
-    };
-    const res = {
-      setHeader: jest.fn(),
-      send: jest.fn(),
-    };
-    mock.onPost("https://api.github.com/graphql").reply(200, calendarPayload);
+  it("resets current streak when today and yesterday have 0 contributions", () => {
+    const days = makeDays("2026-12-01", [2, 3, 4, 1, 0, 0, 0]);
+    const res = calculateStreakMetrics(days, "2026-12-07");
 
-    await streak(req, res);
+    assert.deepEqual(res.currentStreak, { length: 0, start: null, end: null });
+    assert.deepEqual(res.longestStreak, {
+      length: 4,
+      start: "2026-12-01",
+      end: "2026-12-04",
+    });
+  });
 
-    const svg = res.send.mock.calls[0][0];
-    expect(svg).not.toContain("<script>");
-    expect(svg).toContain('rx="4.5"');
+  it("breaks streaks across omitted dates, ignores future days, and keeps latest tie", () => {
+    const days = [
+      { date: "2026-12-01", contributionCount: 2 },
+      { date: "2026-12-02", contributionCount: 1 },
+      { date: "2026-12-06", contributionCount: 3 },
+      { date: "2026-12-07", contributionCount: 1 },
+      { date: "2026-12-08", contributionCount: 9 },
+    ];
+    const res = calculateStreakMetrics(days, "2026-12-07");
+
+    assert.equal(res.totalContributions, 7);
+    assert.deepEqual(res.currentStreak, {
+      length: 2,
+      start: "2026-12-06",
+      end: "2026-12-07",
+    });
+    assert.deepEqual(res.longestStreak, {
+      length: 2,
+      start: "2026-12-06",
+      end: "2026-12-07",
+    });
+  });
+
+  it("handles empty calendar gracefully", () => {
+    const res = calculateStreakMetrics([], "2026-12-07");
+    assert.deepEqual(res, {
+      totalContributions: 0,
+      activeDays: 0,
+      currentStreak: { length: 0, start: null, end: null },
+      longestStreak: { length: 0, start: null, end: null },
+      rangeStart: null,
+      rangeEnd: null,
+    });
   });
 });
